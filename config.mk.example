@@ -1,0 +1,30 @@
+# Copy to config.mk and edit. config.mk is gitignored.
+#
+# config.mk should hold any site-specific values. Anything here can also be
+# set on the command line:
+#   make verify-remote CLUSTER_USER=jsmith
+
+# Your username on the cluster.
+CLUSTER_USER := your_user
+
+# The Host alias from the ~/.ssh/config for the cluster login node.
+SSH_HOST := your_host
+
+# Where the files live
+USER_SPACE      := /path/to/your/cluster/space
+# REMOTE          := $(USER_SPACE)/pocketwatch
+# APPTAINER_CACHE := $(USER_SPACE)/.apptainer-cache
+
+# --- Scheduler ----------------------------------------------------------
+# Partition names and GPU feature names, defined by the site.
+#
+# GPU_CONSTRAINT is passed to sbatch as --constraint. Leave it empty for any
+# available card, or OR several features together so the job starts on
+# whichever frees first:
+#
+#   GPU_CONSTRAINT := a100
+#   GPU_CONSTRAINT := a100|h100
+#
+# CPU_PARTITION  := batch
+# GPU_PARTITION  := gpu
+# GPU_CONSTRAINT :=

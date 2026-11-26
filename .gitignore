@@ -1,0 +1,22 @@
+# Container images — built artifacts, never committed
+*.sif
+*.tar
+
+# Job logs
+logs/
+*.out
+*.err
+
+# Data lives outside the repo (see docs/data.md); never commit it
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Local overrides of Makefile variables
+config.mk
+
+# macOS
+.DS_Store
