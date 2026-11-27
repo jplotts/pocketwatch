@@ -6,7 +6,7 @@
 -include config.mk
 
 # --- Where things live on the cluster -----------------------------------
-# Set CLUSTER_USER and USER_SPACE in config.mk; the rest follows.
+# Set CLUSTER_USER and USER_SPACE in config.mk
 CLUSTER_USER     ?= your_user
 USER_SPACE       ?= /path/to/your/cluster/space
 REMOTE           ?= $(USER_SPACE)/pocketwatch
@@ -67,29 +67,18 @@ sync: check-config  ## Copy the repo (not data, not .sif) to the cluster
 	  ./ $(SSH_HOST):$(REMOTE)/
 
 .PHONY: build-remote
-build-remote: check-config  ## Print the interactive-job commands that build the .sif on the cluster
-	@echo "Run these ON THE CLUSTER. The build needs a compute node — login nodes"
-	@echo "commonly forbid running software, and /usr/bin/apptainer must be used"
-	@echo "rather than the module, which on many sites binds project storage into"
-	@echo "every container; a partially built image has no mount point for it and"
-	@echo "the build fails."
+build-remote: check-config  ## Submit the image build job and print how to watch it
+	@# logs/ is gitignored, and Slurm opens --output at launch, so it must
+	@# exist before sbatch runs.
+	ssh $(SSH_HOST) 'cd $(REMOTE) && mkdir -p logs && \
+	  SIF=$(SIF) APPTAINER_CACHE=$(APPTAINER_CACHE) \
+	  sbatch --partition=$(CPU_PARTITION) scripts/build_image.sbatch'
 	@echo
-	@echo "  ssh $(SSH_HOST)"
-	@echo "  cd $(REMOTE)"
-	@echo "  srun -p $(CPU_PARTITION) -t 1:00:00 -n 4 --mem=48g --pty bash"
-	@echo "  export APPTAINER_CACHEDIR=$(APPTAINER_CACHE)"
-	@echo "  export APPTAINER_TMPDIR=/tmp/pw-build-\$$\$$"
-	@echo "  mkdir -p \$$APPTAINER_CACHEDIR \$$APPTAINER_TMPDIR"
-	@echo "  /usr/bin/apptainer build $(SIF) apptainer/base.def"
-	@echo "  rm -rf \$$APPTAINER_TMPDIR"
-	@echo "  exit"
+	@echo "Watch it:   ssh $(SSH_HOST) 'squeue -u \$$USER'"
+	@echo "Read it:    ssh $(SSH_HOST) 'tail -f $(REMOTE)/logs/pw-build-<jobid>.out'"
 	@echo
-	@echo "Why these settings:"
-	@echo "  CACHEDIR off home     large and disposable; home quotas are usually small"
-	@echo "  TMPDIR in node /tmp   some scratch filesystems reject filenames containing"
-	@echo "                        a colon, so the unpacked root filesystem cannot live"
-	@echo "                        there"
-	@echo "  --mem=48g             /tmp is often memory and counts against --mem"
+	@echo "Takes 10-25 min: ~2 GB of torch wheels plus 26 more packages. The"
+	@echo "definition's last step imports clipzyme, so a bad pin fails the job."
 
 # --------------------------------------------------------------------------
 # Verification
@@ -115,6 +104,7 @@ test:  ## Run the unit tests (no GPU, no cluster)
 lint:  ## Syntax-check the scripts without running them
 	python3 -m py_compile scripts/verify_env.py
 	bash -n scripts/verify_env.sbatch
+	bash -n scripts/build_image.sbatch
 	@echo "ok"
 
 .PHONY: check
