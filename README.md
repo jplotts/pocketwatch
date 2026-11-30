@@ -33,6 +33,15 @@ cp config.mk.example config.mk   # set your cluster user, SSH host and paths
 make help
 ```
 
+**Download AlphaFold data**
+
+```bash
+make sync           # rsync the repo to the cluster
+make fetch-remote   # download a tar containing bulk dump of the data
+make bulk-remote    # parse and keep just the data we're interested in
+make fetch-remote   # fetch anything that may have been missing from the tar
+```
+
 **Build on the cluster.** 
 
 ```bash

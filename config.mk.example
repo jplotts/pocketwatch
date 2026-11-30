@@ -12,8 +12,21 @@ SSH_HOST := your_host
 
 # Where the files live
 USER_SPACE      := /path/to/your/cluster/space
+
+# The repository, rsynced here by `make sync`.
 # REMOTE          := $(USER_SPACE)/pocketwatch
-# APPTAINER_CACHE := $(USER_SPACE)/.apptainer-cache
+
+# Apptainer's layer cache. Data stored here may be large but is fully
+# rebuildable so it's OK to store this in a `cache` or `scratch` directory to
+# save space.
+APPTAINER_CACHE := $(USER_SPACE)/.apptainer-cache
+
+# Uploaded inputs, e.g. - checkpoint, screening set. The pipeline reads from
+# here, but it never writes here.
+DATA_DIR        := $(USER_SPACE)/pocketwatch-data
+
+# Temporary location used during the fetching of AlphaFold DB structures.
+STRUCTURES_DIR  := $(DATA_DIR)/structures
 
 # --- Scheduler ----------------------------------------------------------
 # Partition names and GPU feature names, defined by the site.
