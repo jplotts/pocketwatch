@@ -50,6 +50,26 @@ help:  ## Show this help
 	@echo "    GPU_PARTITION   = $(GPU_PARTITION)"
 	@echo "    GPU_CONSTRAINT  = $(GPU_CONSTRAINT)"
 
+# --- Job submission -----------------------------------------------------
+# sbatch --parsable prints the job id on its own (id;cluster on a federated
+# site, hence the strip), so the log paths below can be filled in instead of
+# printed as a <jobid> placeholder to be substituted by hand.
+#
+#   $(1) environment assignments   $(2) extra sbatch options
+#   $(3) the script                $(4) its #SBATCH --job-name
+define submit
+	@jobid=$$(ssh $(SSH_HOST) 'cd $(REMOTE) && mkdir -p logs && \
+	  $(1) sbatch --parsable $(2) $(3)'); \
+	jobid=$${jobid%%;*}; \
+	if [ -z "$$jobid" ]; then echo "ERROR: sbatch returned no job id" >&2; exit 1; fi; \
+	echo "submitted:  $(4) as job $$jobid"; \
+	echo; \
+	echo "Watch it:   ssh $(SSH_HOST) 'squeue -j $$jobid'"; \
+	echo "Read it:    ssh $(SSH_HOST) 'tail -30 $(REMOTE)/logs/$(4)-$$jobid.out'"; \
+	echo "Errors:     ssh $(SSH_HOST) 'tail -30 $(REMOTE)/logs/$(4)-$$jobid.err'"; \
+	echo
+endef
+
 # --------------------------------------------------------------------------
 # Build on the cluster
 # --------------------------------------------------------------------------
@@ -67,20 +87,18 @@ check-config:  ## Fail early if the cluster location is still a placeholder
 
 .PHONY: sync
 sync: check-config  ## Copy the repo (not data, not .sif) to the cluster
-	rsync -azP --exclude-from=.gitignore --exclude='.git' \
+	@# .git is included deliberately. CLIPZyme's scripts/main.py resolves the
+	@# repository containing its working directory and raises without one, so
+	@# syncing it (304 KB) costs less than the code needed to work around its
+	@# absence.
+	rsync -azP --exclude-from=.gitignore \
 	  ./ $(SSH_HOST):$(REMOTE)/
 
 .PHONY: build-remote
 build-remote: check-config  ## Submit the image build job and print how to watch it
 	@# logs/ is gitignored, and Slurm opens --output at launch, so it must
 	@# exist before sbatch runs.
-	ssh $(SSH_HOST) 'cd $(REMOTE) && mkdir -p logs && \
-	  SIF=$(SIF) APPTAINER_CACHE=$(APPTAINER_CACHE) \
-	  sbatch --partition=$(CPU_PARTITION) scripts/build_image.sbatch'
-	@echo
-	@echo "Watch it:   ssh $(SSH_HOST) 'squeue -u \$$USER'"
-	@echo "Read it:    ssh $(SSH_HOST) 'tail -f $(REMOTE)/logs/pw-build-<jobid>.out'"
-	@echo
+	$(call submit,SIF=$(SIF) APPTAINER_CACHE=$(APPTAINER_CACHE),--partition=$(CPU_PARTITION),scripts/build_image.sbatch,pw-build)
 	@echo "Takes 10-25 min: ~2 GB of torch wheels plus 26 more packages. The"
 	@echo "definition's last step imports clipzyme, so a bad pin fails the job."
 
@@ -92,33 +110,20 @@ build-remote: check-config  ## Submit the image build job and print how to watch
 verify-remote: check-config  ## Submit the GPU verification job and print how to watch it
 	@# logs/ is gitignored, and Slurm opens --output at launch, so it must
 	@# exist before sbatch runs.
-	ssh $(SSH_HOST) 'cd $(REMOTE) && mkdir -p logs && sbatch $(SBATCH_OPTS) scripts/verify_env.sbatch'
-	@echo
-	@echo "Watch it:   ssh $(SSH_HOST) 'squeue -u \$$USER'"
-	@echo "Read it:    ssh $(SSH_HOST) 'cat $(REMOTE)/logs/pw-verify-<jobid>.out'"
-	@echo
+	$(call submit,,$(SBATCH_OPTS),scripts/verify_env.sbatch,pw-verify)
 	@echo "If submission times out over SSH, check squeue before retrying —"
 	@echo "the job is usually queued regardless."
 
 .PHONY: download-remote
 download-remote: check-config  ## Submit the Swiss-Prot archive download (stage 1 of 2)
-	ssh $(SSH_HOST) 'cd $(REMOTE) && mkdir -p logs && \
-	  BULK_TAR=$(BULK_TAR) \
-	  sbatch --partition=$(CPU_PARTITION) scripts/download_bulk.sbatch'
-	@echo
-	@echo "Watch it:   ssh $(SSH_HOST) 'tail -f $(REMOTE)/logs/pw-dl-<jobid>.out'"
+	$(call submit,BULK_TAR=$(BULK_TAR),--partition=$(CPU_PARTITION),scripts/download_bulk.sbatch,pw-dl)
 	@echo "Archive:    $(BULK_TAR)  (37 GB)"
 	@echo
 	@echo "Resumable at the byte: if it times out, submit it again."
 
 .PHONY: bulk-remote
 bulk-remote: check-config  ## Filter the downloaded archive (stage 2 of 2)
-	ssh $(SSH_HOST) 'cd $(REMOTE) && mkdir -p logs && \
-	  SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR) \
-	  BULK_TAR=$(BULK_TAR) \
-	  sbatch --partition=$(CPU_PARTITION) scripts/fetch_bulk.sbatch'
-	@echo
-	@echo "Watch it:   ssh $(SSH_HOST) 'tail -f $(REMOTE)/logs/pw-bulk-<jobid>.out'"
+	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR) BULK_TAR=$(BULK_TAR),--partition=$(CPU_PARTITION),scripts/fetch_bulk.sbatch,pw-bulk)
 	@echo "Manifest:   $(STRUCTURES_DIR)/manifest-bulk.csv"
 	@echo "Remainder:  $(STRUCTURES_DIR)/remaining.txt  (feeds fetch-remote)"
 	@echo
@@ -128,16 +133,37 @@ bulk-remote: check-config  ## Filter the downloaded archive (stage 2 of 2)
 
 .PHONY: fetch-remote
 fetch-remote: check-config  ## Fetch the accessions the archive lacked (stage 3 of 3)
-	ssh $(SSH_HOST) 'cd $(REMOTE) && mkdir -p logs && \
-	  SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR) \
-	  sbatch --partition=$(CPU_PARTITION) scripts/fetch_structures.sbatch'
-	@echo
-	@echo "Watch it:   ssh $(SSH_HOST) 'tail -f $(REMOTE)/logs/pw-fetch-<jobid>.out'"
+	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR),--partition=$(CPU_PARTITION),scripts/fetch_structures.sbatch,pw-fetch)
 	@echo "Manifest:   $(STRUCTURES_DIR)/manifest.csv  (one row per accession)"
 	@echo
 	@echo "Paced at 3 requests/second on purpose: AFDB throttles, and an unpaced"
 	@echo "run lost 256,004 accessions to HTTP 429. Expect roughly 80 minutes."
 	@echo "Resumable: a rerun skips what is already on disk."
+
+.PHONY: prep-remote
+prep-remote: check-config  ## Build the index pickles and v4 symlinks
+	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR),--partition=$(CPU_PARTITION),scripts/prepare_eval.sbatch,pw-prep)
+	@echo "Idempotent: re-run it after the structure set changes."
+
+.PHONY: eval-a-smoke
+eval-a-smoke: check-config  ## Same job over ~200 enzymes, to shake out the paths
+	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR) DATASETS_DIR=$(DATA_DIR)/datasets-smoke PW_RESULTS=$(DATA_DIR)/results/mode-a-smoke,$(SBATCH_OPTS) --time=0-01:00:00,scripts/eval_mode_a.sbatch,pw-eval-a)
+	@echo "Identical to eval-a except for the index set bound at /home/datasets,"
+	@echo "so it exercises the checkpoint load, the graph build and every path."
+
+.PHONY: eval-a
+eval-a: check-config  ## Encode the pool with the published checkpoint (mode A)
+	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR),$(SBATCH_OPTS),scripts/eval_mode_a.sbatch,pw-eval-a)
+	@echo "Needs prep-remote, and eval-a-smoke to have passed first."
+
+.PHONY: eval-a-argv
+eval-a-argv: check-config  ## Print the arguments eval-a would pass, running nothing
+	ssh $(SSH_HOST) 'cd $(REMOTE) && \
+	  PW_DATA=$(DATA_DIR) PW_RESULTS=$(DATA_DIR)/results/mode-a \
+	  PW_GRAPHS=$(DATA_DIR)/graphs \
+	  PW_STRUCTURES_V4=$(DATA_DIR)/structures-v4-links PW_WORKERS=8 \
+	  singularity exec --bind $(DATA_DIR):$(DATA_DIR) $(SIF) \
+	  python3 scripts/run_eval.py --config configs/eval_mode_a.json --print-argv'
 
 .PHONY: test
 test:  ## Run the unit tests (no GPU, no cluster)
@@ -151,6 +177,13 @@ lint:  ## Syntax-check the scripts without running them
 	bash -n scripts/fetch_structures.sbatch
 	bash -n scripts/fetch_bulk.sbatch
 	bash -n scripts/download_bulk.sbatch
+	bash -n scripts/prepare_eval.sbatch
+	bash -n scripts/eval_mode_a.sbatch
+	python3 -m py_compile scripts/make_indexes.py
+	python3 -m py_compile scripts/link_v4_names.py
+	python3 -m py_compile scripts/run_eval.py
+	python3 -m py_compile pocketwatch/datasets.py
+	python3 -c "import json; json.load(open('configs/eval_mode_a.json'))"
 	python3 -m py_compile scripts/fetch_structures.py
 	python3 -m py_compile scripts/fetch_bulk.py
 	@echo "ok"
