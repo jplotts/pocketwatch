@@ -15,6 +15,8 @@ DATA_DIR         ?= $(USER_SPACE)/pocketwatch-data
 STRUCTURES_DIR   ?= $(DATA_DIR)/structures
 # The Swiss-Prot archive: 37 GB, and deletable once the parse has run.
 BULK_TAR         ?= $(DATA_DIR)/swissprot_cif_v6.tar
+# EnzymeCAGE's shipped pockets, which define modes B, C and D.
+POCKET_INFO      ?= $(DATA_DIR)/dataset/RHEA/2025-02-05/pockets/pocket_info.csv
 
 # --- Scheduler ----------------------------------------------------------
 # Partition and GPU feature names are site-specific. Leave GPU_CONSTRAINT
@@ -142,19 +144,31 @@ fetch-remote: check-config  ## Fetch the accessions the archive lacked (stage 3 
 
 .PHONY: prep-remote
 prep-remote: check-config  ## Build the index pickles and v4 symlinks
-	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR),--partition=$(CPU_PARTITION),scripts/prepare_eval.sbatch,pw-prep)
+	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR) POCKET_INFO=$(POCKET_INFO),--partition=$(CPU_PARTITION),scripts/prepare_eval.sbatch,pw-prep)
 	@echo "Idempotent: re-run it after the structure set changes."
+	@echo "Writes both index sets: the full pool and the pocket pool."
 
 .PHONY: eval-a-smoke
 eval-a-smoke: check-config  ## Same job over ~200 enzymes, to shake out the paths
-	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR) DATASETS_DIR=$(DATA_DIR)/datasets-smoke PW_RESULTS=$(DATA_DIR)/results/mode-a-smoke,$(SBATCH_OPTS) --time=0-01:00:00,scripts/eval_mode_a.sbatch,pw-eval-a)
+	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR) DATASETS_DIR=$(DATA_DIR)/datasets-smoke PW_RESULTS=$(DATA_DIR)/results/mode-a-smoke,$(SBATCH_OPTS) --job-name=pw-eval-a --time=0-01:00:00,scripts/eval_mode.sbatch,pw-eval-a)
 	@echo "Identical to eval-a except for the index set bound at /home/datasets,"
 	@echo "so it exercises the checkpoint load, the graph build and every path."
 
 .PHONY: eval-a
 eval-a: check-config  ## Encode the pool with the published checkpoint (mode A)
-	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR),$(SBATCH_OPTS),scripts/eval_mode_a.sbatch,pw-eval-a)
+	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR),$(SBATCH_OPTS) --job-name=pw-eval-a,scripts/eval_mode.sbatch,pw-eval-a)
 	@echo "Needs prep-remote, and eval-a-smoke to have passed first."
+
+.PHONY: eval-b-smoke
+eval-b-smoke: check-config  ## Mode B over ~200 pocket enzymes, to shake out the paths
+	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR) CONFIG=configs/eval_mode_b.json DATASETS_DIR=$(DATA_DIR)/datasets-pocket-smoke PW_RESULTS=$(DATA_DIR)/results/mode-b-smoke,$(SBATCH_OPTS) --job-name=pw-eval-b --time=0-01:00:00,scripts/eval_mode.sbatch,pw-eval-b)
+	@echo "Same script and same checkpoint as mode A. Only the config and the"
+	@echo "index set differ, which is what keeps the modes comparable."
+
+.PHONY: eval-b
+eval-b: check-config  ## Encode the pocket pool, pocket residues only (mode B)
+	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR) CONFIG=configs/eval_mode_b.json DATASETS_DIR=$(DATA_DIR)/datasets-pocket PW_RESULTS=$(DATA_DIR)/results/mode-b,$(SBATCH_OPTS) --job-name=pw-eval-b,scripts/eval_mode.sbatch,pw-eval-b)
+	@echo "Needs prep-remote, and eval-b-smoke to have passed first."
 
 .PHONY: eval-a-argv
 eval-a-argv: check-config  ## Print the arguments eval-a would pass, running nothing
@@ -178,12 +192,15 @@ lint:  ## Syntax-check the scripts without running them
 	bash -n scripts/fetch_bulk.sbatch
 	bash -n scripts/download_bulk.sbatch
 	bash -n scripts/prepare_eval.sbatch
-	bash -n scripts/eval_mode_a.sbatch
+	bash -n scripts/eval_mode.sbatch
 	python3 -m py_compile scripts/make_indexes.py
+	python3 -m py_compile scripts/make_pockets.py
 	python3 -m py_compile scripts/link_v4_names.py
 	python3 -m py_compile scripts/run_eval.py
+	python3 -m py_compile scripts/compare_mode_a.py
 	python3 -m py_compile pocketwatch/datasets.py
 	python3 -c "import json; json.load(open('configs/eval_mode_a.json'))"
+	python3 -c "import json; json.load(open('configs/eval_mode_b.json'))"
 	python3 -m py_compile scripts/fetch_structures.py
 	python3 -m py_compile scripts/fetch_bulk.py
 	@echo "ok"

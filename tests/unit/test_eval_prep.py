@@ -285,3 +285,119 @@ class TestRunnerIsInvokable(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRestrictTo(unittest.TestCase):
+    """The pocket pool is an index set, so restricting it is the whole mechanism."""
+
+    def _fixture(self, td, sequences=SEQUENCES):
+        td = pathlib.Path(td)
+        (td / "manifest.csv").write_text(MANIFEST)
+        structs = td / "structures"
+        structs.mkdir()
+        for acc in ("P00001", "P00002", "P00005"):
+            (structs / f"AF-{acc}-F1-model_v6.cif").write_text("x")
+        seqs = td / "uniprot2sequence.p"
+        seqs.write_bytes(pickle.dumps(sequences))
+        return td, structs, seqs
+
+    def _run(self, td, structs, seqs, keep, extra=()):
+        pool = td / "pool.txt"
+        pool.write_text("\n".join(keep) + "\n")
+        rc = mi.main(["--manifest", str(td / "manifest.csv"),
+                      "--sequences", str(seqs),
+                      "--out-dir", str(td / "datasets"),
+                      "--structures-dir", str(structs),
+                      "--restrict-to", str(pool), *extra])
+        return rc, td / "datasets"
+
+    def test_the_pool_becomes_the_restriction(self):
+        with tempfile.TemporaryDirectory() as td:
+            td, structs, seqs = self._fixture(td)
+            rc, out = self._run(td, structs, seqs, ["P00001", "P00005"])
+            self.assertEqual(rc, 0)
+            ids = pickle.loads((out / "alphafold_enzymes.p").read_bytes())
+            self.assertEqual(ids, {"P00001", "P00005"})
+
+    def test_the_dataset_file_shrinks_with_the_pool(self):
+        # alphafold_enzymes.p decides the pool, but the sequences file has to
+        # follow it or the two disagree about what the run contains.
+        with tempfile.TemporaryDirectory() as td:
+            td, structs, seqs = self._fixture(td)
+            _rc, out = self._run(td, structs, seqs, ["P00001"])
+            dataset = pickle.loads(
+                (out / "uniprot2sequence_standard_set_structs.p").read_bytes())
+            self.assertEqual(sorted(dataset), ["P00001"])
+
+    def test_an_accession_not_in_the_manifest_fails_loudly(self):
+        # A pocket list built against a different structure set would otherwise
+        # silently produce a pool smaller than either input.
+        with tempfile.TemporaryDirectory() as td:
+            td, structs, seqs = self._fixture(td)
+            rc, _out = self._run(td, structs, seqs, ["P00001", "P99999"])
+            self.assertEqual(rc, 1)
+
+    def test_an_accession_without_a_structure_fails_loudly(self):
+        # P00003 is in the manifest as no_model, so it is not in the pool.
+        with tempfile.TemporaryDirectory() as td:
+            td, structs, seqs = self._fixture(td)
+            rc, _out = self._run(td, structs, seqs, ["P00003"])
+            self.assertEqual(rc, 1)
+
+    def test_blank_lines_are_ignored(self):
+        with tempfile.TemporaryDirectory() as td:
+            td, structs, seqs = self._fixture(td)
+            rc, out = self._run(td, structs, seqs, ["P00001", "", "  ", "P00002"])
+            self.assertEqual(rc, 0)
+            ids = pickle.loads((out / "alphafold_enzymes.p").read_bytes())
+            self.assertEqual(ids, {"P00001", "P00002"})
+
+    def test_restriction_composes_with_limit(self):
+        with tempfile.TemporaryDirectory() as td:
+            td, structs, seqs = self._fixture(td)
+            rc, out = self._run(td, structs, seqs,
+                                ["P00001", "P00002", "P00005"],
+                                extra=["--limit", "2"])
+            self.assertEqual(rc, 0)
+            ids = pickle.loads((out / "alphafold_enzymes.p").read_bytes())
+            self.assertEqual(ids, {"P00001", "P00002"})
+
+
+class TestModeBConfig(unittest.TestCase):
+    """Mode B must differ from mode A in the mode, and in nothing else."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.a = json.loads((ROOT / "configs" / "eval_mode_a.json").read_text())
+        cls.b = json.loads((ROOT / "configs" / "eval_mode_b.json").read_text())
+
+    def test_only_the_mode_differs(self):
+        # This is the ablation's central claim: the two runs are the same run
+        # except for which residues the encoder sees. Anything else drifting
+        # between the configs makes the comparison mean something else.
+        ah = self.a["cartesian_hyperparams"]
+        bh = self.b["cartesian_hyperparams"]
+        differing = {k for k in set(ah) | set(bh) if ah.get(k) != bh.get(k)}
+        self.assertEqual(differing, {"dataset_name", "logger_tags", "pocket_file"})
+
+    def test_everything_outside_the_hyperparams_is_identical(self):
+        self.assertEqual({k: v for k, v in self.a.items()
+                          if k != "cartesian_hyperparams"},
+                         {k: v for k, v in self.b.items()
+                          if k != "cartesian_hyperparams"})
+
+    def test_the_pocket_file_is_a_site_free_path(self):
+        self.assertEqual(self.b["cartesian_hyperparams"]["pocket_file"],
+                         ["${PW_POCKETS}"])
+
+    def test_mode_a_does_not_take_a_pocket_file(self):
+        # Mode A's dataset never registers --pocket_file, so a stray key here
+        # would make argparse reject the run outright.
+        self.assertNotIn("pocket_file", self.a["cartesian_hyperparams"])
+
+    @unittest.skipUnless(HAS_CLIPZYME, "clipzyme not installed; runs inside the image")
+    def test_the_dataset_name_matches_the_registered_subclass(self):
+        sys.path.insert(0, str(ROOT))
+        from pocketwatch.datasets import POCKET_DATASET_NAME
+        self.assertEqual(self.b["cartesian_hyperparams"]["dataset_name"],
+                         [POCKET_DATASET_NAME])

@@ -1,0 +1,179 @@
+{
+  "script": "main",
+  "cartesian_hyperparams": {
+    "accumulate_grad_batches": [
+      1
+    ],
+    "batch_size": [
+      32
+    ],
+    "checkpoint_dir": [
+      "${PW_RESULTS}/snapshots"
+    ],
+    "checkpoint_path": [
+      "${PW_DATA}/clipzyme_model.ckpt"
+    ],
+    "chemprop_edge_dim": [
+      3
+    ],
+    "chemprop_hidden_dim": [
+      1280
+    ],
+    "chemprop_node_dim": [
+      9
+    ],
+    "chemprop_num_layers": [
+      5
+    ],
+    "chemprop_pool": [
+      "none"
+    ],
+    "dataset_name": [
+      "pocketwatch_pocket_enzymes"
+    ],
+    "dev": [
+      false
+    ],
+    "dropout": [
+      0
+    ],
+    "egcl_layers": [
+      6
+    ],
+    "esm_dir": [
+      "${PW_DATA}/esm2_t33_650M_UR50D.pt"
+    ],
+    "eval_on_train_multigpu": [
+      true
+    ],
+    "from_checkpoint": [
+      true
+    ],
+    "gpus": [
+      1
+    ],
+    "ignore_warnings": [
+      false
+    ],
+    "inference_dir": [
+      "${PW_RESULTS}/inference"
+    ],
+    "lightning_name": [
+      "base"
+    ],
+    "logger_name": [
+      "wandb"
+    ],
+    "logger_tags": [
+      "pocketwatch mode b"
+    ],
+    "max_protein_length": [
+      650
+    ],
+    "message_dim": [
+      24
+    ],
+    "model_name": [
+      "enzyme_reaction_clip"
+    ],
+    "monitor": [
+      "val_clip_accuracy"
+    ],
+    "neighbour_aggr": [
+      "mean"
+    ],
+    "norm_coors": [
+      true
+    ],
+    "norm_feats": [
+      true
+    ],
+    "num_sanity_val_steps": [
+      0
+    ],
+    "num_workers": [
+      "${PW_WORKERS}"
+    ],
+    "optimizer_name": [
+      "adamw"
+    ],
+    "pocket_file": [
+      "${PW_POCKETS}"
+    ],
+    "pool_type": [
+      "sum"
+    ],
+    "precision": [
+      "bf16"
+    ],
+    "project_name": [
+      "enzymes"
+    ],
+    "protein_dim": [
+      1280
+    ],
+    "protein_encoder": [
+      "egnn_sparse_network"
+    ],
+    "protein_graphs_dir": [
+      "${PW_GRAPHS}"
+    ],
+    "protein_structures_dir": [
+      "${PW_STRUCTURES_V4}"
+    ],
+    "relax_checkpoint_matching": [
+      true
+    ],
+    "save_hiddens": [
+      true
+    ],
+    "scheduler_name": [
+      "linear_warmup_cosine_lr"
+    ],
+    "test": [
+      false
+    ],
+    "train": [
+      false
+    ],
+    "update_coors": [
+      true
+    ],
+    "update_feats": [
+      true
+    ],
+    "use_as_protein_encoder": [
+      true
+    ],
+    "use_protein_graphs": [
+      true
+    ],
+    "use_protein_msa": [
+      false
+    ],
+    "use_sinusoidal": [
+      true
+    ],
+    "val_check_interval": [
+      1.0
+    ],
+    "warmup_init_lr": [
+      0.0001
+    ],
+    "warmup_min_lr": [
+      1e-05
+    ],
+    "warmup_start_lr": [
+      1e-06
+    ],
+    "warmup_steps": [
+      100
+    ],
+    "workspace": [
+      "anonymous"
+    ]
+  },
+  "available_gpus": [
+    "0"
+  ]
+}

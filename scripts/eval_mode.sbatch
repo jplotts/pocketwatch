@@ -1,5 +1,5 @@
 #!/bin/bash -l
-#SBATCH --job-name=pw-eval-a
+#SBATCH --job-name=pw-eval
 #SBATCH --time=0-08:00:00
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
@@ -7,24 +7,29 @@
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --error=logs/%x-%j.err
 
-# Mode A: encode the enzyme pool with CLIPZyme's published checkpoint
+# Encode the enzyme pool with CLIPZyme's published checkpoint, for one mode
 #
-# Produces the hidden representations the analysis step turns into the
-# published tables. No training: from_checkpoint is true and train is false,
-# so this is one forward pass per enzyme.
+# One script for every mode. What a mode is lives entirely in its config and
+# its index set, so running a different mode means pointing CONFIG and
+# DATASETS_DIR somewhere else -- not editing or copying this file, which is the
+# only way the modes stay identical in everything except the thing being
+# ablated. No training: from_checkpoint is true and train is false, so this is
+# one forward pass per enzyme.
 #
-# Required environment (make eval-a sets these):
+# Required environment (make eval-a / make eval-b set these):
 #   DATA_DIR        staged inputs: checkpoint, ESM weights, sequences
 #   STRUCTURES_DIR  the v6 structures
 #   SIF             the image
 # Optional:
-#   DATASETS_DIR    the index set bound over /home/datasets. Point it at
-#                   datasets-smoke for a short run: the pool is whatever
-#                   alphafold_enzymes.p lists, so a shorter index is the only
-#                   difference between the smoke run and the real one.
+#   CONFIG          the mode's config; defaults to mode A
+#   DATASETS_DIR    the index set bound over /home/datasets, which is what
+#                   decides the pool: enzyme_screening.py skips every id
+#                   missing from alphafold_enzymes.p. datasets-smoke for a
+#                   short run, datasets-pocket for the modes that need one.
+#   PW_POCKETS      the pocket index, for modes B, C and D
 #   PW_RESULTS      where results are written
 #
-#   sbatch scripts/eval_mode_a.sbatch
+#   CONFIG=configs/eval_mode_b.json sbatch scripts/eval_mode.sbatch
 
 set -euo pipefail
 
@@ -39,7 +44,16 @@ export PW_DATA="${DATA_DIR}"
 export PW_RESULTS="${PW_RESULTS:-${DATA_DIR}/results/mode-a}"
 export PW_GRAPHS="${DATA_DIR}/graphs"
 export PW_STRUCTURES_V4="${DATA_DIR}/structures-v4-links"
-export PW_WORKERS="${SLURM_CPUS_PER_TASK:-8}"
+# Only modes B, C and D read this. Mode A's config never mentions it, and
+# run_eval.py expands ${PW_*} only where a config refers to one, so exporting
+# it unconditionally costs nothing and keeps the two paths identical.
+export PW_POCKETS="${PW_POCKETS:-${DATA_DIR}/pockets.p}"
+# Zero, not the core count. pocketwatch/datasets.py puts ESM-2 on the GPU, and
+# CUDA cannot initialise in a forked dataloader worker, so the dataset has to be
+# iterated in the main process. The ESM forward was the whole cost -- ~440 GFLOP
+# per enzyme against a ~0.1 s parse -- so losing worker parallelism costs far
+# less than leaving a 650M-parameter model on the CPU.
+export PW_WORKERS="${PW_WORKERS:-0}"
 
 # wandb is the logger in the published config and we keep it, but a compute
 # node should not be reaching out to a service mid-run. Offline writes the
@@ -53,6 +67,7 @@ echo "config:   ${CONFIG}"
 echo "data:     ${PW_DATA}"
 echo "links:    ${PW_STRUCTURES_V4}"
 echo "datasets: ${DATASETS_DIR}"
+echo "pockets:  ${PW_POCKETS}"
 echo "results:  ${PW_RESULTS}"
 echo "workers:  ${PW_WORKERS}"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true

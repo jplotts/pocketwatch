@@ -33,6 +33,11 @@ built here rather than uploaded, into the directory bound over /home/datasets:
     python3 scripts/make_indexes.py \
         --manifest /path/to/structures/manifest.csv \
         --out-dir /path/to/datasets
+
+`--restrict-to` narrows the pool to a list of accessions. Modes B, C and D run
+only on enzymes that have a pocket, and the pool is whatever
+alphafold_enzymes.p lists, so restricting the index set is how those modes get
+a shorter run without any other difference.
 """
 
 from __future__ import annotations
@@ -73,6 +78,11 @@ def main(argv=None) -> int:
                     help="if given, every id is checked against a real file "
                          "instead of trusting the manifest")
     ap.add_argument("--version", type=int, default=6)
+    ap.add_argument("--restrict-to",
+                    help="a file of accessions, one per line. The pool becomes "
+                         "the intersection with the manifest, which is how a "
+                         "mode that needs a pocket gets an index set holding "
+                         "only the enzymes it can run on")
     ap.add_argument("--limit", type=int,
                     help="keep only the first N ids, for a smoke run. The pool is "
                          "whatever alphafold_enzymes.p contains, since line 182 "
@@ -81,6 +91,19 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     ids, by_status = ids_with_structures(args.manifest)
+    if args.restrict_to:
+        with open(args.restrict_to) as fh:
+            keep = {line.strip() for line in fh if line.strip()}
+        absent = keep - ids
+        if absent:
+            # The restriction list is derived from the same structures the
+            # manifest records, so an id in one and not the other means they
+            # were built from different runs.
+            print(f"ERROR: {len(absent):,} ids in {args.restrict_to} are not in "
+                  f"the manifest; first few: {sorted(absent)[:5]}", file=sys.stderr)
+            return 1
+        ids = ids & keep
+        print(f"restricted : {len(ids):,} ids from {args.restrict_to}")
     if args.limit:
         # Sorted so the subset is the same on every run and the smoke test is
         # reproducible rather than whatever the set happened to iterate as.
