@@ -198,6 +198,7 @@ lint:  ## Syntax-check the scripts without running them
 	python3 -m py_compile scripts/link_v4_names.py
 	python3 -m py_compile scripts/run_eval.py
 	python3 -m py_compile scripts/compare_mode_a.py
+	python3 -m py_compile scripts/compare_modes.py
 	python3 -m py_compile pocketwatch/datasets.py
 	python3 -c "import json; json.load(open('configs/eval_mode_a.json'))"
 	python3 -c "import json; json.load(open('configs/eval_mode_b.json'))"
