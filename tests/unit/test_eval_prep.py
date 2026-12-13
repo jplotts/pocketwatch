@@ -401,3 +401,72 @@ class TestModeBConfig(unittest.TestCase):
         from pocketwatch.datasets import POCKET_DATASET_NAME
         self.assertEqual(self.b["cartesian_hyperparams"]["dataset_name"],
                          [POCKET_DATASET_NAME])
+
+
+class TestModeCAndDConfigs(unittest.TestCase):
+    """Every ablation must differ from A only in the mode and its parameter."""
+
+    @classmethod
+    def setUpClass(cls):
+        load = lambda n: json.loads(
+            (ROOT / "configs" / f"eval_mode_{n}.json").read_text())
+        cls.configs = {n: load(n) for n in "abcd"}
+
+    def _differing(self, other):
+        a = self.configs["a"]["cartesian_hyperparams"]
+        b = self.configs[other]["cartesian_hyperparams"]
+        return {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
+
+    def test_mode_c_adds_only_its_radius(self):
+        self.assertEqual(self._differing("c"),
+                         {"dataset_name", "logger_tags", "pocket_file",
+                          "context_radius"})
+
+    def test_mode_d_adds_only_its_seed(self):
+        self.assertEqual(self._differing("d"),
+                         {"dataset_name", "logger_tags", "pocket_file",
+                          "random_seed"})
+
+    def test_the_four_modes_have_four_distinct_datasets(self):
+        names = {tuple(c["cartesian_hyperparams"]["dataset_name"])
+                 for c in self.configs.values()}
+        self.assertEqual(len(names), 4)
+
+    def test_the_context_radius_is_the_measured_one(self):
+        # 8 A gave a median 104 residues against the pocket's 33 and the
+        # chain's 326, which is the "between B and A" the mode requires.
+        self.assertEqual(
+            self.configs["c"]["cartesian_hyperparams"]["context_radius"], [8.0])
+
+    def test_everything_outside_the_hyperparams_is_identical(self):
+        outside = [{k: v for k, v in c.items() if k != "cartesian_hyperparams"}
+                   for c in self.configs.values()]
+        for other in outside[1:]:
+            self.assertEqual(outside[0], other)
+
+    def test_the_ablations_share_one_pocket_file(self):
+        for mode in "bcd":
+            self.assertEqual(
+                self.configs[mode]["cartesian_hyperparams"]["pocket_file"],
+                ["${PW_POCKETS}"])
+
+    def test_nothing_is_trained_in_any_mode(self):
+        for mode, config in self.configs.items():
+            hp = config["cartesian_hyperparams"]
+            self.assertEqual(hp["train"], [False], mode)
+            self.assertEqual(hp["from_checkpoint"], [True], mode)
+            self.assertEqual(hp["save_hiddens"], [True], mode)
+
+    @unittest.skipUnless(HAS_CLIPZYME, "clipzyme not installed; runs inside the image")
+    def test_the_dataset_names_match_the_registered_subclasses(self):
+        sys.path.insert(0, str(ROOT))
+        from pocketwatch.datasets import (
+            CONTEXT_DATASET_NAME,
+            RANDOM_DATASET_NAME,
+        )
+        self.assertEqual(
+            self.configs["c"]["cartesian_hyperparams"]["dataset_name"],
+            [CONTEXT_DATASET_NAME])
+        self.assertEqual(
+            self.configs["d"]["cartesian_hyperparams"]["dataset_name"],
+            [RANDOM_DATASET_NAME])

@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import collections
 import csv
+import itertools
 import os
 import pickle
 import random
@@ -303,23 +304,28 @@ def main(argv=None) -> int:
     report.append(f"{'chance':<10}" + f"{'':>18}{'':>18}"
                   + "".join(f"{c:>18.4f}" for c in chance))
 
-    first, second = modes[0][0], modes[1][0]
-    deltas = np.array([a["average_precision"] - b["average_precision"]
-                       for a, b in zip(per_mode[first], per_mode[second])])
-    low, high = bootstrap_ci(deltas, seed=args.seed)
-    wins = int((deltas > 0).sum())
-    losses = int((deltas < 0).sum())
+    # Every pair, not just the first two. With four modes the interesting
+    # comparison is not only A against each ablation but B against D: that is
+    # the one that says whether the pocket carries information its residue
+    # count does not already explain.
     report.append("")
-    report.append(f"paired on {len(deltas):,} shared queries, average precision:")
-    report.append(f"  mean {first} - {second} : {deltas.mean():+.4f}  "
-                  f"95% CI [{low:+.4f}, {high:+.4f}]")
-    report.append(f"  {first} better on {wins:,}  {second} better on {losses:,}  "
-                  f"tied on {len(deltas) - wins - losses:,}")
-    if low <= 0.0 <= high:
-        report.append("  VERDICT: no separation -- the interval includes zero")
-    else:
-        better = first if deltas.mean() > 0 else second
-        report.append(f"  VERDICT: {better} is better on this metric")
+    report.append(f"paired on {len(query_pool):,} shared queries, "
+                  "average precision:")
+    for first, second in itertools.combinations([m[0] for m in modes], 2):
+        deltas = np.array([x["average_precision"] - y["average_precision"]
+                           for x, y in zip(per_mode[first], per_mode[second])])
+        low, high = bootstrap_ci(deltas, seed=args.seed)
+        wins = int((deltas > 0).sum())
+        losses = int((deltas < 0).sum())
+        if low <= 0.0 <= high:
+            verdict = "no separation"
+        else:
+            verdict = f"{first if deltas.mean() > 0 else second} better"
+        report.append(
+            f"  {first:>3} - {second:<3} {deltas.mean():+.4f}  "
+            f"95% CI [{low:+.4f}, {high:+.4f}]  "
+            f"wins {wins:>6,}/{losses:<6,} ties {len(deltas) - wins - losses:>6,}  "
+            f"{verdict}")
 
     print()
     for line in report:

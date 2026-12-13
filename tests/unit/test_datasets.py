@@ -18,12 +18,22 @@ if HAS_CLIPZYME:
     from clipzyme.utils.protein_utils import compute_graph_edges
 
     from pocketwatch.datasets import (
+        CONTEXT_DATASET_NAME,
+        CONTEXT_RADIUS,
         DATASET_NAME,
         KNN_SIZE,
         POCKET_DATASET_NAME,
+        RANDOM_DATASET_NAME,
+        PocketWatchContextEnzymes,
         PocketWatchPocketEnzymes,
+        PocketWatchRandomEnzymes,
         PocketWatchScreeningEnzymes,
         _EsmOnDevice,
+        accession_seed,
+        dilate_indices,
+        pocket_node_indices,
+        random_patch_indices,
+        subset_to_nodes,
         subset_to_pocket,
         to_cpu,
     )
@@ -237,3 +247,189 @@ class TestPocketDataset(unittest.TestCase):
         with mock.patch.object(PocketWatchScreeningEnzymes, "create_protein_graph",
                                return_value=None):
             self.assertIsNone(dataset.create_protein_graph({"uniprot_id": "P00001"}))
+
+
+@unittest.skipUnless(HAS_CLIPZYME, "clipzyme lives in the image")
+class TestDilateIndices(unittest.TestCase):
+    """Mode C: the pocket plus a distance shell."""
+
+    def _line(self, n=30, spacing=1.0):
+        # Residues on a line 1 A apart, so the shell is exactly countable.
+        return torch.stack([torch.tensor([i * spacing, 0.0, 0.0])
+                            for i in range(n)])
+
+    def test_the_seed_is_always_included(self):
+        # A node is within any radius of itself, which is what makes mode B's
+        # residues a subset of mode C's.
+        pos = self._line()
+        self.assertEqual(dilate_indices(pos, [10], radius=0.0), [10])
+
+    def test_the_shell_reaches_exactly_the_radius(self):
+        pos = self._line()
+        self.assertEqual(dilate_indices(pos, [10], radius=2.0),
+                         [8, 9, 10, 11, 12])
+
+    def test_a_bigger_radius_never_loses_a_residue(self):
+        pos = self._line()
+        small = set(dilate_indices(pos, [10], radius=2.0))
+        large = set(dilate_indices(pos, [10], radius=5.0))
+        self.assertTrue(small.issubset(large))
+
+    def test_it_dilates_from_every_seed_not_the_centroid(self):
+        # Two seeds at opposite ends: dilating from the centroid would return
+        # the middle of the chain and miss the seeds entirely.
+        pos = self._line()
+        got = set(dilate_indices(pos, [0, 29], radius=1.0))
+        self.assertEqual(got, {0, 1, 28, 29})
+
+    def test_the_result_is_sorted_and_unique(self):
+        pos = self._line()
+        got = dilate_indices(pos, [5, 6], radius=2.0)
+        self.assertEqual(got, sorted(set(got)))
+
+    def test_the_default_radius_is_the_documented_one(self):
+        self.assertEqual(CONTEXT_RADIUS, 8.0)
+
+
+@unittest.skipUnless(HAS_CLIPZYME, "clipzyme lives in the image")
+class TestRandomPatchIndices(unittest.TestCase):
+    """Mode D: a size-matched patch somewhere else."""
+
+    def _line(self, n=50):
+        return torch.stack([torch.tensor([float(i), 0.0, 0.0])
+                            for i in range(n)])
+
+    def test_the_size_matches_the_pocket(self):
+        pos = self._line()
+        for size in (1, 11, 33):
+            self.assertEqual(len(random_patch_indices(pos, size, seed=1)), size)
+
+    def test_the_patch_is_spatially_contiguous(self):
+        # Grown as the k nearest to one node, so on a line the indices are a
+        # consecutive run. A scattered draw would differ from the pocket in
+        # coherence as well as position, and the control would not isolate
+        # position.
+        pos = self._line()
+        got = random_patch_indices(pos, 10, seed=3)
+        self.assertEqual(got, list(range(got[0], got[0] + 10)))
+
+    def test_the_same_seed_gives_the_same_patch(self):
+        pos = self._line()
+        self.assertEqual(random_patch_indices(pos, 10, seed=7),
+                         random_patch_indices(pos, 10, seed=7))
+
+    def test_different_seeds_give_different_patches(self):
+        pos = self._line(200)
+        patches = {tuple(random_patch_indices(pos, 10, seed=s))
+                   for s in range(20)}
+        self.assertGreater(len(patches), 1)
+
+    def test_the_result_is_sorted(self):
+        pos = self._line()
+        got = random_patch_indices(pos, 12, seed=5)
+        self.assertEqual(got, sorted(got))
+
+    def test_a_patch_as_big_as_the_chain_is_the_whole_chain(self):
+        pos = self._line(20)
+        self.assertEqual(random_patch_indices(pos, 20, seed=1), list(range(20)))
+
+
+@unittest.skipUnless(HAS_CLIPZYME, "clipzyme lives in the image")
+class TestAccessionSeed(unittest.TestCase):
+    def test_it_is_stable_for_an_accession(self):
+        self.assertEqual(accession_seed("P00001"), accession_seed("P00001"))
+
+    def test_different_accessions_differ(self):
+        self.assertNotEqual(accession_seed("P00001"), accession_seed("P00002"))
+
+    def test_the_base_changes_every_draw(self):
+        self.assertNotEqual(accession_seed("P00001", 0),
+                            accession_seed("P00001", 1))
+
+    def test_it_fits_a_torch_generator_seed(self):
+        self.assertGreaterEqual(accession_seed("P00001", 12345), 0)
+        self.assertLess(accession_seed("P00001", 12345), 2 ** 32)
+
+
+@unittest.skipUnless(HAS_CLIPZYME, "clipzyme lives in the image")
+class TestModeSelection(unittest.TestCase):
+    """The three ablations differ in `select` and in nothing else."""
+
+    POCKET = list(range(5, 17))        # 12 residues, 1-based
+
+    def _dataset(self, cls, **attrs):
+        from types import SimpleNamespace
+
+        dataset = object.__new__(cls)
+        dataset.pockets = {"P00001": self.POCKET}
+        dataset.args = SimpleNamespace(**attrs)
+        return dataset
+
+    def test_mode_b_selects_exactly_the_pocket(self):
+        data = _graph()
+        dataset = self._dataset(PocketWatchPocketEnzymes)
+        got = dataset.select(data, {"uniprot_id": "P00001"}, self.POCKET)
+        self.assertEqual(sorted(got), [r - 1 for r in self.POCKET])
+
+    def test_mode_c_contains_the_pocket_and_more(self):
+        data = _graph()
+        dataset = self._dataset(PocketWatchContextEnzymes, context_radius=3.0)
+        got = set(dataset.select(data, {"uniprot_id": "P00001"}, self.POCKET))
+        self.assertTrue({r - 1 for r in self.POCKET}.issubset(got))
+        self.assertGreater(len(got), len(self.POCKET))
+
+    def test_mode_c_never_exceeds_the_whole_chain(self):
+        data = _graph()
+        dataset = self._dataset(PocketWatchContextEnzymes, context_radius=1e6)
+        got = dataset.select(data, {"uniprot_id": "P00001"}, self.POCKET)
+        self.assertEqual(len(got), data["receptor"].pos.shape[0])
+
+    def test_mode_d_matches_the_pocket_size(self):
+        data = _graph()
+        dataset = self._dataset(PocketWatchRandomEnzymes, random_seed=0)
+        got = dataset.select(data, {"uniprot_id": "P00001"}, self.POCKET)
+        self.assertEqual(len(got), len(self.POCKET))
+
+    def test_mode_d_is_reproducible_per_accession(self):
+        data = _graph()
+        dataset = self._dataset(PocketWatchRandomEnzymes, random_seed=0)
+        first = dataset.select(data, {"uniprot_id": "P00001"}, self.POCKET)
+        second = dataset.select(data, {"uniprot_id": "P00001"}, self.POCKET)
+        self.assertEqual(first, second)
+
+    def test_mode_d_differs_between_accessions(self):
+        data = _graph(n_nodes=200)
+        dataset = self._dataset(PocketWatchRandomEnzymes, random_seed=0)
+        patches = {tuple(dataset.select(data, {"uniprot_id": f"P{i:05d}"},
+                                        self.POCKET))
+                   for i in range(20)}
+        self.assertGreater(len(patches), 1)
+
+    def test_all_three_are_registered_distinctly(self):
+        from clipzyme.utils.registry import get_object
+
+        names = {POCKET_DATASET_NAME: PocketWatchPocketEnzymes,
+                 CONTEXT_DATASET_NAME: PocketWatchContextEnzymes,
+                 RANDOM_DATASET_NAME: PocketWatchRandomEnzymes}
+        self.assertEqual(len(names), 3)
+        for name, cls in names.items():
+            self.assertIs(get_object(name, "dataset"), cls)
+
+    def test_c_and_d_keep_the_pocket_file_argument(self):
+        import argparse
+
+        for cls in (PocketWatchContextEnzymes, PocketWatchRandomEnzymes):
+            parser = argparse.ArgumentParser()
+            cls.add_args(parser)
+            flags = {a.dest for a in parser._actions}
+            self.assertIn("pocket_file", flags)
+            self.assertIn("use_protein_graphs", flags)
+
+    def test_subset_to_nodes_rejects_an_out_of_range_index(self):
+        data = _graph(n_nodes=20)
+        with self.assertRaises(ValueError):
+            subset_to_nodes(data, list(range(5, 15)) + [20])
+
+    def test_pocket_node_indices_is_resnum_minus_one(self):
+        data = _graph(n_nodes=20)
+        self.assertEqual(pocket_node_indices(data, [3, 1, 2]), [0, 1, 2])

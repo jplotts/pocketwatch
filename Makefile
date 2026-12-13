@@ -22,6 +22,8 @@ POCKET_INFO      ?= $(DATA_DIR)/dataset/RHEA/2025-02-05/pockets/pocket_info.csv
 # Partition and GPU feature names are site-specific. Leave GPU_CONSTRAINT
 # empty to let the scheduler pick any available card.
 CPU_PARTITION   ?= batch
+# Query enzymes for the mode comparison. 2000 already gives a CI of +/-0.01.
+QUERIES         ?= 2000
 GPU_PARTITION   ?= gpu
 GPU_CONSTRAINT  ?=
 SBATCH_OPTS     ?= --partition=$(GPU_PARTITION) \
@@ -170,6 +172,21 @@ eval-b: check-config  ## Encode the pocket pool, pocket residues only (mode B)
 	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR) CONFIG=configs/eval_mode_b.json DATASETS_DIR=$(DATA_DIR)/datasets-pocket PW_RESULTS=$(DATA_DIR)/results/mode-b,$(SBATCH_OPTS) --job-name=pw-eval-b,scripts/eval_mode.sbatch,pw-eval-b)
 	@echo "Needs prep-remote, and eval-b-smoke to have passed first."
 
+.PHONY: eval-c
+eval-c: check-config  ## Encode the pocket plus an 8 A context shell (mode C)
+	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR) CONFIG=configs/eval_mode_c.json DATASETS_DIR=$(DATA_DIR)/datasets-pocket PW_RESULTS=$(DATA_DIR)/results/mode-c,$(SBATCH_OPTS) --job-name=pw-eval-c,scripts/eval_mode.sbatch,pw-eval-c)
+	@echo "Same pool as mode B. Median 104 residues against the pocket's 33."
+
+.PHONY: eval-d
+eval-d: check-config  ## Encode a size-matched random patch elsewhere (mode D)
+	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) STRUCTURES_DIR=$(STRUCTURES_DIR) CONFIG=configs/eval_mode_d.json DATASETS_DIR=$(DATA_DIR)/datasets-pocket PW_RESULTS=$(DATA_DIR)/results/mode-d,$(SBATCH_OPTS) --job-name=pw-eval-d,scripts/eval_mode.sbatch,pw-eval-d)
+	@echo "The control for mode B: same residue count, wrong place."
+
+.PHONY: compare-remote
+compare-remote: check-config  ## Score every mode that has results against the others
+	$(call submit,SIF=$(SIF) DATA_DIR=$(DATA_DIR) QUERIES=$(QUERIES),--partition=$(CPU_PARTITION),scripts/compare_modes.sbatch,pw-compare)
+	@echo "Includes only the modes with hiddens on disk. Mode A is the baseline."
+
 .PHONY: eval-a-argv
 eval-a-argv: check-config  ## Print the arguments eval-a would pass, running nothing
 	ssh $(SSH_HOST) 'cd $(REMOTE) && \
@@ -193,6 +210,7 @@ lint:  ## Syntax-check the scripts without running them
 	bash -n scripts/download_bulk.sbatch
 	bash -n scripts/prepare_eval.sbatch
 	bash -n scripts/eval_mode.sbatch
+	bash -n scripts/compare_modes.sbatch
 	python3 -m py_compile scripts/make_indexes.py
 	python3 -m py_compile scripts/make_pockets.py
 	python3 -m py_compile scripts/link_v4_names.py
@@ -202,6 +220,8 @@ lint:  ## Syntax-check the scripts without running them
 	python3 -m py_compile pocketwatch/datasets.py
 	python3 -c "import json; json.load(open('configs/eval_mode_a.json'))"
 	python3 -c "import json; json.load(open('configs/eval_mode_b.json'))"
+	python3 -c "import json; json.load(open('configs/eval_mode_c.json'))"
+	python3 -c "import json; json.load(open('configs/eval_mode_d.json'))"
 	python3 -m py_compile scripts/fetch_structures.py
 	python3 -m py_compile scripts/fetch_bulk.py
 	@echo "ok"
